@@ -6,37 +6,16 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.view.MotionEvent;
 import android.view.View;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 public class RadarView extends View {
 
-    /** One WiFi network shown on the radar. */
-    public static class Net {
-        final String name;
-        final int level;          // signal strength in dBm (e.g. -40 strong, -90 weak)
-        final boolean connected;
-
-        public Net(String name, int level, boolean connected) {
-            this.name = name;
-            this.level = level;
-            this.connected = connected;
-        }
-    }
-
-    /** What we draw for each network; keeps animation state between scans. */
-    private static class Blip {
-        String name;
-        float angle;              // fixed per network name so it doesn't jump around
-        float dist;               // current distance (0..1 of radius), eased toward target
-        float targetDist;
-        int level;
-        boolean connected;
-        float glow;               // 1 right after the sweep passes, fades to a resting level
+    public interface Listener {
+        void onNetworkTapped(WifiNet net);
     }
 
     // Signal range mapped onto the radar: STRONG sits near the centre, WEAK at the edge.
@@ -47,6 +26,7 @@ public class RadarView extends View {
     private static final int TRAIL_STEPS = 40;
     private static final float[] SPEEDS = {1f, 2f, 0.5f};
     private static final float REST_GLOW = 0.45f;
+    private static final int AMBER = Color.rgb(250, 199, 117);
 
     private final Paint grid = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint sweep = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -59,14 +39,17 @@ public class RadarView extends View {
     private final Paint status = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
 
-    private final Map<String, Blip> blips = new HashMap<>();
+    private List<WifiNet> nets = new ArrayList<>();
     private String statusText = "";
+    private String selected = null;
+    private Listener listener;
 
     private float angle = 0f;
     private boolean running = true;
     private boolean visible = true;
     private int speedIdx = 0;
     private long last = 0;
+    private float pulse = 0f;
     private final float density;
 
     public RadarView(Context c) {
@@ -96,24 +79,17 @@ public class RadarView extends View {
 
     // ---- Public API ---------------------------------------------------------
 
-    public void setNetworks(List<Net> nets) {
-        Map<String, Blip> next = new HashMap<>();
-        for (Net n : nets) {
-            Blip b = blips.get(n.name);
-            if (b == null) {
-                b = new Blip();
-                b.name = n.name;
-                b.angle = angleFor(n.name);
-                b.dist = distFor(n.level);
-                b.glow = REST_GLOW;
-            }
-            b.level = n.level;
-            b.connected = n.connected;
-            b.targetDist = distFor(n.level);
-            next.put(n.name, b);
-        }
-        blips.clear();
-        blips.putAll(next);
+    public void setListener(Listener l) {
+        listener = l;
+    }
+
+    public void setNetworks(List<WifiNet> list) {
+        nets = new ArrayList<>(list);
+        invalidate();
+    }
+
+    public void setSelected(String name) {
+        selected = name;
         invalidate();
     }
 
@@ -141,18 +117,37 @@ public class RadarView extends View {
         if (v) invalidate();
     }
 
+    // ---- Touch --------------------------------------------------------------
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (e.getAction() == MotionEvent.ACTION_UP) {
+            WifiNet best = null;
+            float bestD = 36 * density;
+            for (WifiNet n : nets) {
+                float d = (float) Math.hypot(e.getX() - n.sx, e.getY() - n.sy);
+                if (d < bestD) {
+                    bestD = d;
+                    best = n;
+                }
+            }
+            if (best != null && listener != null) listener.onNetworkTapped(best);
+            performClick();
+        }
+        return true;
+    }
+
+    @Override
+    public boolean performClick() {
+        return super.performClick();
+    }
+
     // ---- Mapping ------------------------------------------------------------
 
     /** Strong signal -> small radius (near centre); weak signal -> near the edge. */
-    private static float distFor(int dbm) {
+    private static float distFor(float dbm) {
         float t = (STRONG_DBM - dbm) / (float) (STRONG_DBM - WEAK_DBM);
         return Math.max(0.08f, Math.min(0.95f, t));
-    }
-
-    /** Stable angle from the network name, so each network keeps its direction. */
-    private static float angleFor(String name) {
-        int h = name.hashCode() * 0x9E3779B1;
-        return (float) (((h >>> 8) / (double) (1 << 24)) * Math.PI * 2);
     }
 
     // ---- Drawing ------------------------------------------------------------
@@ -163,14 +158,15 @@ public class RadarView extends View {
         float dt = last == 0 ? 0f : (now - last) / 1e9f;
         if (dt > 0.1f) dt = 0.1f;
         last = now;
+        pulse = (pulse + dt * 2f) % 1f;
 
         if (running) {
             angle = (float) ((angle + dt * 1.6f * SPEEDS[speedIdx]) % (Math.PI * 2));
         }
 
         float w = getWidth(), h = getHeight();
-        float cx = w / 2f, cy = h * 0.46f;
-        float r = Math.min(w * 0.46f, h * 0.38f);
+        float cx = w / 2f, cy = h * 0.45f;
+        float r = Math.min(w * 0.44f, h * 0.33f);
 
         c.drawCircle(cx, cy, r, disc);
 
@@ -203,24 +199,46 @@ public class RadarView extends View {
                 cy + (float) Math.sin(angle) * r, line);
 
         // networks
-        for (Blip b : blips.values()) {
-            b.dist += (b.targetDist - b.dist) * Math.min(1f, dt * 3f);
+        for (WifiNet n : nets) {
+            float target = distFor(n.level);
+            if (n.dist < 0) n.dist = target;
+            n.dist += (target - n.dist) * Math.min(1f, dt * 3f);
 
-            double diff = (angle - b.angle + Math.PI * 2) % (Math.PI * 2);
-            if (running && diff < 0.08) b.glow = 1f;
-            if (running) b.glow = Math.max(REST_GLOW, b.glow - dt * 0.4f);
+            double diff = (angle - n.angle + Math.PI * 2) % (Math.PI * 2);
+            if (running && diff < 0.08) n.glow = 1f;
+            if (running) n.glow = Math.max(REST_GLOW, n.glow - dt * 0.4f);
 
-            float bx = cx + (float) Math.cos(b.angle) * b.dist * r;
-            float by = cy + (float) Math.sin(b.angle) * b.dist * r;
-            int a = (int) (255 * b.glow);
+            float bx = cx + (float) Math.cos(n.angle) * n.dist * r;
+            float by = cy + (float) Math.sin(n.angle) * n.dist * r;
+            n.sx = bx;
+            n.sy = by;
 
-            int rgb = b.connected ? Color.rgb(250, 199, 117) : Color.rgb(159, 225, 203);
+            float fade = n.misses > 0 ? 0.4f : 1f;      // fading out: not seen in last scan
+            int a = (int) (255 * n.glow * fade);
+            int rgb = n.color();
+
             dot.setColor(withAlpha(rgb, a));
-            c.drawCircle(bx, by, (b.connected ? 6 : 5) * density, dot);
+            c.drawCircle(bx, by, (n.connected ? 6 : 5) * density, dot);
 
-            if (b.glow > REST_GLOW + 0.01f) {
+            if (n.glow > REST_GLOW + 0.01f) {
                 ring.setColor(withAlpha(rgb, (int) (a * 0.5f)));
-                c.drawCircle(bx, by, (5 + (1 - b.glow) * 14) * density, ring);
+                c.drawCircle(bx, by, (5 + (1 - n.glow) * 14) * density, ring);
+            }
+
+            // newly appeared network: expanding rings for a few seconds
+            float age = (now - n.bornAt) / 1e9f;
+            boolean isNew = age < 5f;
+            if (isNew) {
+                ring.setColor(withAlpha(rgb, (int) (200 * (1 - pulse))));
+                c.drawCircle(bx, by, (8 + pulse * 18) * density, ring);
+            }
+
+            // selected / being found: pulsing amber ring
+            if (n.name.equals(selected)) {
+                ring.setColor(withAlpha(AMBER, (int) (255 * (1 - pulse))));
+                ring.setStrokeWidth(2.5f * density);
+                c.drawCircle(bx, by, (10 + pulse * 16) * density, ring);
+                ring.setStrokeWidth(1.5f * density);
             }
 
             // name + signal, placed on the outward side of the dot
@@ -228,12 +246,14 @@ public class RadarView extends View {
             label.setTextAlign(right ? Paint.Align.LEFT : Paint.Align.RIGHT);
             small.setTextAlign(right ? Paint.Align.LEFT : Paint.Align.RIGHT);
             float tx = bx + (right ? 9 : -9) * density;
-            label.setColor(withAlpha(rgb, Math.max(170, a)));
-            small.setColor(withAlpha(rgb, Math.max(130, (int) (a * 0.8f))));
-            String name = b.name.length() > 18 ? b.name.substring(0, 17) + "…" : b.name;
-            if (b.connected) name = "★ " + name;
+            int nameRgb = n.connected ? AMBER : rgb;
+            label.setColor(withAlpha(nameRgb, (int) (Math.max(170, a) * fade)));
+            small.setColor(withAlpha(rgb, (int) (Math.max(130, a * 0.8f) * fade)));
+            String name = n.name.length() > 18 ? n.name.substring(0, 17) + "…" : n.name;
+            if (n.connected) name = "★ " + name;
             c.drawText(name, tx, by + 4 * density, label);
-            c.drawText(b.level + " dBm", tx, by + 16 * density, small);
+            String sub = Math.round(n.level) + " dBm" + (isNew ? "  NEW" : "");
+            c.drawText(sub, tx, by + 16 * density, small);
         }
 
         // centre dot (you) + outer edge
@@ -242,17 +262,40 @@ public class RadarView extends View {
         grid.setColor(Color.argb(160, 93, 202, 165));
         c.drawCircle(cx, cy, r, grid);
 
-        // status line and legend
+        // status line
         c.drawText(statusText, cx, cy - r - 22 * density, status);
+
+        // colour legend
+        drawLegend(c, cx, cy + r + 26 * density);
         small.setTextAlign(Paint.Align.CENTER);
         small.setColor(Color.argb(170, 159, 225, 203));
-        c.drawText("Centre = strong signal · Edge = weak · ★ = connected",
-                cx, cy + r + 24 * density, small);
+        c.drawText("Centre = strong · Edge = weak · ★ connected · Tap a dot",
+                cx, cy + r + 44 * density, small);
 
         if (running && visible) postInvalidateOnAnimation();
     }
 
-    private static int withAlpha(int rgb, int a) {
+    private void drawLegend(Canvas c, float cx, float y) {
+        String[] names = {"2.4 GHz", "5 GHz", "6 GHz", "Open"};
+        int[] colors = {Color.rgb(159, 225, 203), Color.rgb(133, 183, 235),
+                Color.rgb(175, 169, 236), Color.rgb(240, 149, 149)};
+        small.setTextAlign(Paint.Align.LEFT);
+        float gap = 14 * density, dotR = 4 * density;
+        float total = 0;
+        for (String s : names) total += dotR * 2 + 5 * density + small.measureText(s) + gap;
+        total -= gap;
+        float x = cx - total / 2f;
+        for (int i = 0; i < names.length; i++) {
+            dot.setColor(colors[i]);
+            c.drawCircle(x + dotR, y - dotR, dotR, dot);
+            x += dotR * 2 + 5 * density;
+            small.setColor(colors[i]);
+            c.drawText(names[i], x, y, small);
+            x += small.measureText(names[i]) + gap;
+        }
+    }
+
+    static int withAlpha(int rgb, int a) {
         return Color.argb(Math.max(0, Math.min(255, a)),
                 Color.red(rgb), Color.green(rgb), Color.blue(rgb));
     }
