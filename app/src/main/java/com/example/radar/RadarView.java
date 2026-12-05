@@ -5,16 +5,48 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.view.View;
 
-import java.util.Random;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class RadarView extends View {
 
-    private static final int BLIPS = 8;
-    private static final float TRAIL = 1.1f;         // radians of fading trail
+    /** One WiFi network shown on the radar. */
+    public static class Net {
+        final String name;
+        final int level;          // signal strength in dBm (e.g. -40 strong, -90 weak)
+        final boolean connected;
+
+        public Net(String name, int level, boolean connected) {
+            this.name = name;
+            this.level = level;
+            this.connected = connected;
+        }
+    }
+
+    /** What we draw for each network; keeps animation state between scans. */
+    private static class Blip {
+        String name;
+        float angle;              // fixed per network name so it doesn't jump around
+        float dist;               // current distance (0..1 of radius), eased toward target
+        float targetDist;
+        int level;
+        boolean connected;
+        float glow;               // 1 right after the sweep passes, fades to a resting level
+    }
+
+    // Signal range mapped onto the radar: STRONG sits near the centre, WEAK at the edge.
+    private static final int STRONG_DBM = -30;
+    private static final int WEAK_DBM = -95;
+
+    private static final float TRAIL = 1.1f;
     private static final int TRAIL_STEPS = 40;
     private static final float[] SPEEDS = {1f, 2f, 0.5f};
+    private static final float REST_GLOW = 0.45f;
 
     private final Paint grid = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint sweep = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -22,41 +54,72 @@ public class RadarView extends View {
     private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint small = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint status = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
-    private final Random rnd = new Random();
 
-    private final float[] bAng = new float[BLIPS];
-    private final float[] bDist = new float[BLIPS];   // 0..1 of radius
-    private final float[] bLife = new float[BLIPS];
+    private final Map<String, Blip> blips = new HashMap<>();
+    private String statusText = "";
 
     private float angle = 0f;
     private boolean running = true;
     private boolean visible = true;
     private int speedIdx = 0;
     private long last = 0;
+    private final float density;
 
     public RadarView(Context c) {
         super(c);
-        float d = c.getResources().getDisplayMetrics().density;
+        density = c.getResources().getDisplayMetrics().density;
 
         disc.setColor(Color.parseColor("#04201A"));
         grid.setStyle(Paint.Style.STROKE);
-        grid.setStrokeWidth(1f * d);
-        grid.setColor(Color.argb(90, 93, 202, 165));
+        grid.setStrokeWidth(1f * density);
         sweep.setStyle(Paint.Style.FILL);
         line.setStyle(Paint.Style.STROKE);
-        line.setStrokeWidth(2.5f * d);
+        line.setStrokeWidth(2.5f * density);
         line.setColor(Color.parseColor("#9FE1CB"));
         dot.setStyle(Paint.Style.FILL);
         ring.setStyle(Paint.Style.STROKE);
-        ring.setStrokeWidth(1.5f * d);
+        ring.setStrokeWidth(1.5f * density);
 
-        for (int i = 0; i < BLIPS; i++) placeBlip(i);
+        label.setTypeface(Typeface.MONOSPACE);
+        label.setTextSize(13 * density);
+        small.setTypeface(Typeface.MONOSPACE);
+        small.setTextSize(10 * density);
+        status.setTypeface(Typeface.MONOSPACE);
+        status.setTextSize(14 * density);
+        status.setColor(Color.parseColor("#9FE1CB"));
+        status.setTextAlign(Paint.Align.CENTER);
     }
 
-    private void placeBlip(int i) {
-        bAng[i] = (float) (rnd.nextFloat() * Math.PI * 2);
-        bDist[i] = 0.15f + rnd.nextFloat() * 0.8f;
+    // ---- Public API ---------------------------------------------------------
+
+    public void setNetworks(List<Net> nets) {
+        Map<String, Blip> next = new HashMap<>();
+        for (Net n : nets) {
+            Blip b = blips.get(n.name);
+            if (b == null) {
+                b = new Blip();
+                b.name = n.name;
+                b.angle = angleFor(n.name);
+                b.dist = distFor(n.level);
+                b.glow = REST_GLOW;
+            }
+            b.level = n.level;
+            b.connected = n.connected;
+            b.targetDist = distFor(n.level);
+            next.put(n.name, b);
+        }
+        blips.clear();
+        blips.putAll(next);
+        invalidate();
+    }
+
+    public void setStatus(String s) {
+        statusText = s == null ? "" : s;
+        invalidate();
     }
 
     public boolean toggleRunning() {
@@ -78,6 +141,22 @@ public class RadarView extends View {
         if (v) invalidate();
     }
 
+    // ---- Mapping ------------------------------------------------------------
+
+    /** Strong signal -> small radius (near centre); weak signal -> near the edge. */
+    private static float distFor(int dbm) {
+        float t = (STRONG_DBM - dbm) / (float) (STRONG_DBM - WEAK_DBM);
+        return Math.max(0.08f, Math.min(0.95f, t));
+    }
+
+    /** Stable angle from the network name, so each network keeps its direction. */
+    private static float angleFor(String name) {
+        int h = name.hashCode() * 0x9E3779B1;
+        return (float) (((h >>> 8) / (double) (1 << 24)) * Math.PI * 2);
+    }
+
+    // ---- Drawing ------------------------------------------------------------
+
     @Override
     protected void onDraw(Canvas c) {
         long now = System.nanoTime();
@@ -90,14 +169,21 @@ public class RadarView extends View {
         }
 
         float w = getWidth(), h = getHeight();
-        float cx = w / 2f, cy = h * 0.45f;
-        float r = Math.min(w, h) * 0.44f;
-        float density = getResources().getDisplayMetrics().density;
+        float cx = w / 2f, cy = h * 0.46f;
+        float r = Math.min(w * 0.46f, h * 0.38f);
 
         c.drawCircle(cx, cy, r, disc);
 
-        // rings + crosshair
-        for (int i = 1; i <= 4; i++) c.drawCircle(cx, cy, r * i / 4f, grid);
+        // rings + crosshair, with dBm labels on each ring
+        grid.setColor(Color.argb(90, 93, 202, 165));
+        small.setColor(Color.argb(140, 93, 202, 165));
+        small.setTextAlign(Paint.Align.LEFT);
+        for (int i = 1; i <= 4; i++) {
+            float rr = r * i / 4f;
+            c.drawCircle(cx, cy, rr, grid);
+            int dbm = Math.round(STRONG_DBM - (STRONG_DBM - WEAK_DBM) * (i / 4f));
+            c.drawText(dbm + " dBm", cx + 4 * density, cy - rr + 12 * density, small);
+        }
         c.drawLine(cx - r, cy, cx + r, cy, grid);
         c.drawLine(cx, cy - r, cx, cy + r, grid);
 
@@ -116,30 +202,58 @@ public class RadarView extends View {
                 cx + (float) Math.cos(angle) * r,
                 cy + (float) Math.sin(angle) * r, line);
 
-        // blips
-        for (int i = 0; i < BLIPS; i++) {
-            double diff = (angle - bAng[i] + Math.PI * 2) % (Math.PI * 2);
-            if (running && diff < 0.06) bLife[i] = 1f;
-            if (running) bLife[i] = Math.max(0f, bLife[i] - dt * 0.45f);
-            if (bLife[i] > 0f) {
-                float bx = cx + (float) Math.cos(bAng[i]) * bDist[i] * r;
-                float by = cy + (float) Math.sin(bAng[i]) * bDist[i] * r;
-                int a = (int) (255 * bLife[i]);
-                dot.setColor(Color.argb(a, 159, 225, 203));
-                c.drawCircle(bx, by, 5 * density, dot);
-                ring.setColor(Color.argb(a / 2, 159, 225, 203));
-                c.drawCircle(bx, by, (5 + (1 - bLife[i]) * 12) * density, ring);
+        // networks
+        for (Blip b : blips.values()) {
+            b.dist += (b.targetDist - b.dist) * Math.min(1f, dt * 3f);
+
+            double diff = (angle - b.angle + Math.PI * 2) % (Math.PI * 2);
+            if (running && diff < 0.08) b.glow = 1f;
+            if (running) b.glow = Math.max(REST_GLOW, b.glow - dt * 0.4f);
+
+            float bx = cx + (float) Math.cos(b.angle) * b.dist * r;
+            float by = cy + (float) Math.sin(b.angle) * b.dist * r;
+            int a = (int) (255 * b.glow);
+
+            int rgb = b.connected ? Color.rgb(250, 199, 117) : Color.rgb(159, 225, 203);
+            dot.setColor(withAlpha(rgb, a));
+            c.drawCircle(bx, by, (b.connected ? 6 : 5) * density, dot);
+
+            if (b.glow > REST_GLOW + 0.01f) {
+                ring.setColor(withAlpha(rgb, (int) (a * 0.5f)));
+                c.drawCircle(bx, by, (5 + (1 - b.glow) * 14) * density, ring);
             }
-            if (running && rnd.nextFloat() < 0.0015f) placeBlip(i);
+
+            // name + signal, placed on the outward side of the dot
+            boolean right = bx >= cx;
+            label.setTextAlign(right ? Paint.Align.LEFT : Paint.Align.RIGHT);
+            small.setTextAlign(right ? Paint.Align.LEFT : Paint.Align.RIGHT);
+            float tx = bx + (right ? 9 : -9) * density;
+            label.setColor(withAlpha(rgb, Math.max(170, a)));
+            small.setColor(withAlpha(rgb, Math.max(130, (int) (a * 0.8f))));
+            String name = b.name.length() > 18 ? b.name.substring(0, 17) + "…" : b.name;
+            if (b.connected) name = "★ " + name;
+            c.drawText(name, tx, by + 4 * density, label);
+            c.drawText(b.level + " dBm", tx, by + 16 * density, small);
         }
 
-        // centre dot + outer edge
+        // centre dot (you) + outer edge
         dot.setColor(Color.parseColor("#9FE1CB"));
         c.drawCircle(cx, cy, 4 * density, dot);
         grid.setColor(Color.argb(160, 93, 202, 165));
         c.drawCircle(cx, cy, r, grid);
-        grid.setColor(Color.argb(90, 93, 202, 165));
+
+        // status line and legend
+        c.drawText(statusText, cx, cy - r - 22 * density, status);
+        small.setTextAlign(Paint.Align.CENTER);
+        small.setColor(Color.argb(170, 159, 225, 203));
+        c.drawText("Centre = strong signal · Edge = weak · ★ = connected",
+                cx, cy + r + 24 * density, small);
 
         if (running && visible) postInvalidateOnAnimation();
+    }
+
+    private static int withAlpha(int rgb, int a) {
+        return Color.argb(Math.max(0, Math.min(255, a)),
+                Color.red(rgb), Color.green(rgb), Color.blue(rgb));
     }
 }
