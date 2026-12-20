@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -28,6 +29,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -150,6 +152,11 @@ public class MainActivity extends Activity implements RadarView.Listener {
             lp.setMargins(dp(4), 0, dp(4), 0);
             tabBar.addView(tabs[i], lp);
         }
+        Button more = makeButton("More ▾");
+        more.setOnClickListener(this::showMore);
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        moreLp.setMargins(dp(4), 0, dp(4), 0);
+        tabBar.addView(more, moreLp);
         root.addView(tabBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
@@ -674,6 +681,22 @@ public class MainActivity extends Activity implements RadarView.Listener {
     // ========================================================================
     // Helpers & lifecycle
     // ========================================================================
+
+    private void showMore(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Devices on my WiFi");
+        menu.getMenu().add("Bluetooth radar");
+        menu.setOnMenuItemClickListener(item -> {
+            String t = item.getTitle().toString();
+            if (t.startsWith("Devices")) {
+                startActivity(new Intent(this, NetworkDevicesActivity.class));
+            } else if (t.startsWith("Bluetooth")) {
+                startActivity(new Intent(this, BluetoothActivity.class));
+            }
+            return true;
+        });
+        menu.show();
+    }
 
     private Button makeButton(String text) {
         Button b = new Button(this);
