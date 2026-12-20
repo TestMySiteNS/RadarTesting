@@ -33,5 +33,11 @@
             android:screenOrientation="portrait" />
         <activity android:name=".BluetoothActivity" android:exported="false"
             android:screenOrientation="portrait" />
+        <activity android:name=".ConnectionInfoActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".SpeedTestActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".ShareWifiActivity" android:exported="false"
+            android:screenOrientation="portrait" />
     </application>
 </manifest>
