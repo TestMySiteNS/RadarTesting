@@ -1,6 +1,7 @@
 package com.example.radar;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -278,11 +279,61 @@ public class NetworkDevicesActivity extends Activity {
         sub.setText(sb.toString());
         row.addView(sub);
 
+        TextView tapHint = new TextView(this);
+        tapHint.setTypeface(Typeface.MONOSPACE);
+        tapHint.setTextSize(11);
+        tapHint.setTextColor(AMBER);
+        tapHint.setText("Tap to check open ports");
+        tapHint.setPadding(0, dp(4), 0, 0);
+        row.addView(tapHint);
+
+        row.setOnClickListener(v -> scanPorts(d));
+
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(8);
         row.setLayoutParams(lp);
         return row;
+    }
+
+    private static final int[] PORTS = {21, 22, 23, 53, 80, 139, 443, 445, 515, 554,
+            631, 1883, 3389, 5000, 5555, 8080, 8443, 9100, 32400, 62078};
+    private static final String[] PORT_NAMES = {"FTP", "SSH", "Telnet", "DNS", "web (HTTP)",
+            "file share", "web (HTTPS)", "file share (SMB)", "printer", "camera (RTSP)",
+            "printer (IPP)", "smart home (MQTT)", "remote desktop", "UPnP/web", "Android debug",
+            "web (alt)", "web (alt)", "printer (raw)", "Plex", "iPhone sync"};
+
+    private void scanPorts(NetDevice d) {
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(d.title() + "  (" + d.ip + ")")
+                .setMessage("Checking common ports…")
+                .setPositiveButton("Close", null)
+                .create();
+        dlg.show();
+
+        new Thread(() -> {
+            StringBuilder open = new StringBuilder();
+            for (int i = 0; i < PORTS.length; i++) {
+                Socket s = new Socket();
+                try {
+                    s.connect(new InetSocketAddress(d.ip, PORTS[i]), 300);
+                    open.append("• ").append(PORTS[i]).append("  ")
+                            .append(PORT_NAMES[i]).append('\n');
+                } catch (Exception ignored) {
+                } finally {
+                    try {
+                        s.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            final String result = open.length() == 0
+                    ? "No common ports open (the device may still be online but not sharing anything)."
+                    : "Open ports / services:\n\n" + open;
+            ui.post(() -> {
+                if (dlg.isShowing()) dlg.setMessage(result);
+            });
+        }).start();
     }
 
     private Button makeButton(String text) {

@@ -686,12 +686,21 @@ public class MainActivity extends Activity implements RadarView.Listener {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("Devices on my WiFi");
         menu.getMenu().add("Bluetooth radar");
+        menu.getMenu().add("My connection");
+        menu.getMenu().add("Speed test");
+        menu.getMenu().add("Share my WiFi");
         menu.setOnMenuItemClickListener(item -> {
             String t = item.getTitle().toString();
             if (t.startsWith("Devices")) {
                 startActivity(new Intent(this, NetworkDevicesActivity.class));
             } else if (t.startsWith("Bluetooth")) {
                 startActivity(new Intent(this, BluetoothActivity.class));
+            } else if (t.startsWith("My connection")) {
+                startActivity(new Intent(this, ConnectionInfoActivity.class));
+            } else if (t.startsWith("Speed")) {
+                startActivity(new Intent(this, SpeedTestActivity.class));
+            } else if (t.startsWith("Share")) {
+                startActivity(new Intent(this, ShareWifiActivity.class));
             }
             return true;
         });
